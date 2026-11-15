@@ -120,10 +120,10 @@ Open the `.env` you copied in step 1.
 | Line | Required? | What goes there |
 | --- | --- | --- |
 | `DISCORD_TOKEN` | Yes | The bot token from step 2. |
-| `BOT_OWNER_DISCORD_ID` | Yes | Your Discord user ID from step 2. This is how the bot will check if you're the owner. |
+| `BOT_OWNER_DISCORD_ID` | Yes | Your Discord user ID from step 2. This is how the bot will check if you're the owner. For several owners, separate the IDs with commas (`111, 222`), and all of them get bot ownerpermissions, but only the first one is mentioned when the bot tells people to contact the owner. |
 | `DATABASE_URL` | Yes | The connection string from step 4. |
 | `GEOPY_USERNAME` | No | Not required. A [GeoNames](https://www.geonames.org/login) username, with free web services enabled on its account page. Functions like `~time` won't work without this. |
-| `WEBHOOK_URL` | No | Not required. A Discord webhook that gets a line for every command used. To add one: in your test server, **Edit Channel -> Integrations -> Webhooks -> New Webhook -> Copy Webhook URL**, and paste it here in quotes. Leave as `""` to skip; the console then prints "Webhook failed" after each command, which is harmless |
+| `WEBHOOK_URL` | No | Not required. A Discord webhook that gets a line for every command used. To add one: in your test server, **Edit Channel -> Integrations -> Webhooks -> New Webhook -> Copy Webhook URL**, and paste it here in quotes. Leave as `""` to skip logging to a webhook. |
 | `type` to `client_x509_cert_url` | No | Unneeded. `client_secret.json` from step 3 covers this. |
 
 #### 6. Run it and test it
@@ -284,7 +284,7 @@ sudo apt-get install postgresql-client-common postgresql-client
 - [Help](./modules/help) is an updated help command which automatically pulls docstrings for `~help`
 - [Hydra](./modules/hydra) is the **NEW AND IMPROVED** "Google Sheets-Discord" commands. Currently Work in progress.
 - [Lion](./modules/lion) is the "Google Sheets-Discord" commands currently used in every Puzzle Hunt.
-- [Lookup](./modules/lookup) for Searching the internet via google and wikipedia
+- [Lookup](./modules/lookup) for Nutrimatic and similar puzzle-hunt lookups
 - [Misc](./modules/misc) for misc. random (fun) commands
 - [Sheets](./modules/sheets) for working with Google Sheets during puzzlehunts
 - [Time](./modules/time) for finding the time anywhere in the world
@@ -296,6 +296,8 @@ The majority of this bot was written by [TheOriginalSoni](https://github.com/The
 Significant portions of the bot were written by [Kevslinger](https://github.com/kevslinger) (early modules), [Pete Cao](https://github.com/petecao) (Lion module) and [c12](https://github.com/aleaffallingintothedarkness-c12) (Hydra module).
 
 There are multiple repositories and code that BBN borrowed code from. Further info is included in respective modules.
+
+Channel archives are made with [DiscordChatExporter](https://github.com/Tyrrrz/DiscordChatExporter) by [Oleksii Holub (Tyrrrz)](https://github.com/Tyrrrz), used under the MIT License. BBN doesn't include it, but downloads it from a pinned release. See the [Archive module](./modules/archive) for details.
 
 ## Contributing/Issues
 

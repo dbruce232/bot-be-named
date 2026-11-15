@@ -1,6 +1,8 @@
+import os
+
 import nextcord
 from nextcord.ext import commands
-from typing import List, Union
+from typing import List, Optional, Union
 import constants
 
 """
@@ -190,6 +192,18 @@ async def createvoicechannelgeneric(
 ##########
 
 
+def bot_owner_ids() -> list[int]:
+    """The bot owners' Discord IDs from the .env file, in the order they're listed."""
+    raw_ids = os.getenv("BOT_OWNER_DISCORD_ID", "")
+    return [int(raw_id) for raw_id in raw_ids.replace(",", " ").split()]
+
+
+def bot_owner_mention() -> str:
+    """Mentions the bot owner from the .env file. With several owners, only the first one is mentioned."""
+    owner_ids = bot_owner_ids()
+    return f"<@{owner_ids[0]}>" if owner_ids else "the bot owner"
+
+
 def create_embed() -> nextcord.Embed:
     """
     Create an empty discord embed with color.
@@ -233,6 +247,35 @@ def populate_embed(names: list, values: list, inline: bool = False) -> nextcord.
     return embed
 
 
+def create_success_embed(message: str) -> nextcord.Embed:
+    """Create a standardized success embed."""
+    embed = create_embed()
+    embed.add_field(
+        name="Success",
+        value=message,
+        inline=False,
+    )
+    return embed
+
+
+def create_failure_embed(message: str) -> nextcord.Embed:
+    """Create a standardized failure embed."""
+    embed = create_embed()
+    embed.add_field(
+        name="Failed",
+        value=message,
+        inline=False,
+    )
+    return embed
+
+
+def get_ordinal_suffix(n: int) -> str:
+    """Return the ordinal suffix for a number (1st, 2nd, 3rd, 4th, etc.)"""
+    if 11 <= (n % 100) <= 13:
+        return "th"
+    return {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+
+
 def split_embed(embed: nextcord.Embed) -> List[nextcord.Embed]:
     """Splits embeds that are too long (discord character limit)
     Arguments:
@@ -251,7 +294,6 @@ def split_embed(embed: nextcord.Embed) -> List[nextcord.Embed]:
     # If the title + description exceeds the character limit, we must break up the description into smaller parts.
     if character_count > EMBED_CHARACTER_LIMIT:
         print(f"Title and description are too long with {character_count} characters")
-        characters_remaining = character_count
         description = embed_description
         while description != "":
             embed_list.append(
@@ -272,7 +314,6 @@ def split_embed(embed: nextcord.Embed) -> List[nextcord.Embed]:
                 cutoff_point = EMBED_CHARACTER_LIMIT - len(embed_title) - 1
             embed_list[-1].description = description[: cutoff_point + 1]
             description = description[cutoff_point + 1 :]
-            characters_remaining -= cutoff_point
     # If the title + description are small, we can just copy them over
     else:
         embed_list.append(
@@ -420,6 +461,112 @@ async def find_category(
     return None
 
 
+_TEXT_CHANNEL_TYPES = {nextcord.ChannelType.text, nextcord.ChannelType.news}
+
+
+async def get_category_channels(
+    category: nextcord.CategoryChannel, include_archived: bool = False
+) -> list[nextcord.TextChannel | nextcord.Thread]:
+    """Every place puzzles can be discussed in a category: its text channels, their threads,
+    and the posts in its forum channels. Each channel's threads come right after it, active ones first.
+    Private threads are always left out.
+
+    Archived threads are left out unless include_archived is True. Active threads come from the bot's
+    cache, but archived ones need at least one API call per text or forum channel, so only ask for them
+    when needed. A channel whose archived threads the bot can't read just lists its active ones.
+    Arguments:
+        - category (nextcord.CategoryChannel)
+        - include_archived (bool): also list archived threads and forum posts
+    Returns:
+        - list of text channels and threads"""
+    found = []
+    for channel in category.channels:
+        if channel.type in _TEXT_CHANNEL_TYPES:
+            found.append(channel)
+        elif channel.type != nextcord.ChannelType.forum:
+            continue
+        threads = {
+            thread.id: thread
+            for thread in channel.threads
+            if not thread.archived and not thread.is_private()
+        }
+        if include_archived:
+            try:
+                async for thread in channel.archived_threads(limit=None):
+                    if not thread.is_private():
+                        threads.setdefault(thread.id, thread)
+            except nextcord.HTTPException:
+                pass
+        found.extend(threads.values())
+    return found
+
+
+_CHANNEL_NAME_EDGE_JUNK = "\u2060\u200b\u200c\u200d\ufeff \t\n\r"
+
+
+def _normalize_channel_query(chan_name: Optional[str]) -> Optional[str]:
+    """Strip leading # and edge paste artifacts from a channel name query.
+
+    Returns None if chan_name is None or empty after cleaning.
+    """
+    if chan_name is None:
+        return None
+    cleaned = chan_name.strip(_CHANNEL_NAME_EDGE_JUNK)
+    cleaned = cleaned.lstrip("#").strip(_CHANNEL_NAME_EDGE_JUNK)
+    return cleaned or None
+
+
+async def _lookup_chan_or_thread(
+    ctx: commands.Context, query: str, *, normalize_names: bool
+) -> Union[
+    nextcord.TextChannel,
+    nextcord.Thread,
+    nextcord.ForumChannel,
+    nextcord.VoiceChannel,
+    None,
+]:
+    """Try converters, then case-insensitive name match for one query string."""
+    for converter in (
+        commands.TextChannelConverter,
+        commands.ThreadConverter,
+        commands.GuildChannelConverter,
+    ):
+        try:
+            chan_or_thread = await converter().convert(ctx, query)
+
+            if not isinstance(
+                chan_or_thread,
+                nextcord.TextChannel
+                | nextcord.Thread
+                | nextcord.ForumChannel
+                | nextcord.VoiceChannel,
+            ):
+                continue
+
+            return chan_or_thread
+        except commands.BadArgument:
+            continue
+
+    # Fallback: case-insensitive name match (same idea as find_role).
+    query_lower = query.lower()
+    for channel in ctx.guild.channels:
+        if not isinstance(
+            channel,
+            nextcord.TextChannel | nextcord.VoiceChannel | nextcord.ForumChannel,
+        ):
+            continue
+        name = (
+            _normalize_channel_query(channel.name) if normalize_names else channel.name
+        )
+        if name is not None and name.lower() == query_lower:
+            return channel
+    for thread in getattr(ctx.guild, "threads", []):
+        name = _normalize_channel_query(thread.name) if normalize_names else thread.name
+        if name is not None and name.lower() == query_lower:
+            return thread
+    return None
+
+
 async def find_chan_or_thread(
     ctx: commands.Context,
     chan_name: Union[
@@ -428,16 +575,22 @@ async def find_chan_or_thread(
         nextcord.ForumChannel,
         nextcord.VoiceChannel,
         str,
+        None,
     ],
 ) -> Union[
-    nextcord.TextChannel, nextcord.Thread, nextcord.ForumChannel, nextcord.VoiceChannel
+    nextcord.TextChannel,
+    nextcord.Thread,
+    nextcord.ForumChannel,
+    nextcord.VoiceChannel,
+    None,
 ]:
-    """Convert the name to a nextcord Channel/Thread
+    """Convert a name or object to a nextcord channel/thread.
+
     Arguments:
         - ctx (nextcord.ext.commands.Context): The command's context
-        - chan_name (str): The name of the role
+        - chan_name: Channel/thread object, name string, or None
     Returns:
-        - chan_or_thread (nextcord.TextChannel): the channel or thread or None if not found
+        - TextChannel, Thread, ForumChannel, VoiceChannel, or None if not found
     """
 
     if (
@@ -452,27 +605,17 @@ async def find_chan_or_thread(
     ):
         return chan_name
 
-    for converter in (
-        commands.TextChannelConverter,
-        commands.ThreadConverter,
-        commands.GuildChannelConverter,
-    ):
-        try:
-            chan_or_thread = await converter().convert(ctx, chan_name)
+    raw = str(chan_name)
+    # Prefer exact input first so a VC named "#1" stays findable.
+    found = await _lookup_chan_or_thread(ctx, raw, normalize_names=False)
+    if found is not None:
+        return found
 
-            if not isinstance(
-                chan_or_thread,
-                nextcord.TextChannel
-                | nextcord.Thread
-                | nextcord.ForumChannel
-                | nextcord.VoiceChannel,
-            ):
-                continue
-
-            return chan_or_thread
-        except commands.BadArgument:
-            continue
-    return None
+    # Then strip paste junk / leading # (e.g. "⁠test-channel", "#general").
+    query = _normalize_channel_query(raw)
+    if not query or query == raw:
+        return None
+    return await _lookup_chan_or_thread(ctx, query, normalize_names=True)
 
 
 async def find_role(
@@ -568,3 +711,311 @@ async def pin_message(message: nextcord.Message) -> nextcord.Embed:
         return embed
 
     return None
+
+
+async def movetoarchive_generic(ctx: commands.Context, archive_name: str):
+    embed = create_embed()
+    # Handling if mta is called from a thread
+    if await is_thread(ctx, ctx.channel):
+        embed.add_field(
+            name="Success",
+            value=f"Archived {ctx.channel.mention} thread",
+            inline=False,
+        )
+        # Send before archiving, as a new message unarchives the thread
+        await send_message(ctx, embed)
+        # Checking if thread can be archived by the bot
+        try:
+            await ctx.channel.edit(archived=True)
+        except nextcord.Forbidden:
+            embed = create_embed()
+            embed.add_field(
+                name="Failed",
+                value="Forbidden! Have you checked if the bot has the required permissions?",
+            )
+            await send_message(ctx, embed)
+        return
+
+    # Otherwise mta is called from a regular channel
+    archive_category = None
+    candidates = []
+    if archive_name is None:
+        # Find category with same name + Archive (or select combinations)
+        cat_name = ctx.channel.category.name
+        while cat_name:
+            candidates.append(f"{cat_name} Archive")
+            candidates.append(f"Archive: {cat_name}")
+            candidates.append(f"{cat_name} archive")
+            cat_name, _, _ = cat_name.rpartition(" ")
+
+        for cand in candidates:
+            archive_category = await find_category(ctx, cand)
+            if archive_category:
+                break
+
+    else:
+        archive_category = await find_category(ctx, archive_name)
+
+    if archive_category is None:
+        if archive_name is None:
+            embed.add_field(
+                name="Failed",
+                value=f"I can't find the archive, so I cannot move {ctx.channel.mention}. "
+                "I checked for the following categories: "
+                + ", ".join(f"`{c}`" for c in candidates),
+                inline=False,
+            )
+            await send_message(ctx, embed)
+            return
+        else:
+            embed.add_field(
+                name="Failed",
+                value=f"There is no category named `{archive_name}`, so I cannot move {ctx.channel.mention}.",
+                inline=False,
+            )
+            await send_message(ctx, embed)
+            return
+
+    if category_is_full(archive_category):
+        embed.add_field(
+            name="Failed",
+            value=f"`{archive_category.name}` is already full, max limit is 50 channels. Consider renaming"
+            f" `{archive_category.name}` and creating a new `{archive_category.name}`.",
+            inline=False,
+        )
+        await send_message(ctx, embed)
+        return
+
+    if archive_category == ctx.channel.category:
+        embed.add_field(
+            name="Failed",
+            value=f"Archive category `{archive_category.name}` is the same as current category `{ctx.channel.category.name}`. No need to move channel!",
+            inline=False,
+        )
+        await send_message(ctx, embed)
+        return
+
+    try:
+        # move channel
+        await ctx.channel.edit(category=archive_category)
+        await ctx.channel.edit(position=1)
+    except nextcord.Forbidden:
+        embed.add_field(
+            name="Failed",
+            value=f"Can you check my permissions? I can't seem to be able to move "
+            f"{ctx.channel.mention} to `{archive_category.name}`",
+            inline=False,
+        )
+        await send_message(ctx, embed)
+        return
+
+    embed.add_field(
+        name="Success",
+        value=f"Moved channel {ctx.channel.mention} to `{archive_category.name}`",
+        inline=False,
+    )
+    await send_message(ctx, embed)
+
+
+async def category_move_to_archive(ctx: commands.Context, archive_name: Optional[str]):
+    """Moves the current channel to an archive category, or archives the thread if called from a thread.
+    1. Takes the current channel's category name, and splits it into words. Looks for (all words) Archive, then (all but last word) Archive,
+    then (all but last two words) Archive etc.
+
+    2. Once it finds a candidate category, moves the channel to that category.
+
+    3. If the candidate category is full, create a new category with the same name, but with 2 appended to the end.
+
+    4. If the candidate category is full but the category with 2 appended to the end also exists and is full, try with 3, etc.
+    """
+    embed = create_embed()
+
+    # Type guard: Ensure we're working with a thread or text channel
+    if not isinstance(ctx.channel, (nextcord.Thread, nextcord.TextChannel)):
+        embed.add_field(
+            name="Failed",
+            value="This command can only be used in a guild (server) text channel or thread.",
+            inline=False,
+        )
+        await send_message(ctx, embed)
+        return
+
+    # Handling if mta is called from a thread
+    if await is_thread(ctx, ctx.channel):
+        # Checking if thread can be archived by the bot
+        if isinstance(ctx.channel, nextcord.Thread):
+            embed.add_field(
+                name="Success",
+                value=f"Archived {ctx.channel.mention} thread",
+                inline=False,
+            )
+            # Sending a new message unarchives the thread, so we send the success message before archiving it.
+            await send_message(ctx, embed)
+            try:
+                await ctx.channel.edit(archived=True)
+            except nextcord.Forbidden:
+                embed.add_field(
+                    name="Failed",
+                    value="Forbidden! Have you checked if the bot has the required permissions?",
+                )
+                await send_message(ctx, embed)
+        return
+
+    # Otherwise mta is called from a regular channel
+    archive_category = None
+    candidates = []
+
+    # Type guard: must have guild for category operations
+    if ctx.guild is None:
+        embed.add_field(
+            name="Failed",
+            value="This command must be used in a guild (server).",
+            inline=False,
+        )
+        await send_message(ctx, embed)
+        return
+
+    if archive_name is None:
+        # Find category with same name + Archive (or select combinations)
+        if ctx.channel.category is None:
+            embed.add_field(
+                name="Failed",
+                value="Channel must be in a category to automatically find archive.",
+                inline=False,
+            )
+            await send_message(ctx, embed)
+            return
+
+        cat_name = ctx.channel.category.name
+        cat_name_words = cat_name.split(" ")
+
+        for i in range(len(cat_name_words), 0, -1):
+            candidate = " ".join(cat_name_words[:i]) + " Archive"
+            candidates.append(candidate)
+
+        for cand in candidates:
+            archive_category = await find_category(ctx, cand)
+            if archive_category:
+                break
+
+    else:
+        archive_category = await find_category(ctx, archive_name)
+
+    if archive_category is None:
+        if archive_name is None:
+            embed.add_field(
+                name="Failed",
+                value=f"I can't find the archive, so I cannot move {ctx.channel.mention}. "
+                "I checked for the following categories: "
+                + ", ".join(f"`{c}`" for c in candidates),
+                inline=False,
+            )
+            await send_message(ctx, embed)
+            return
+        else:
+            embed.add_field(
+                name="Failed",
+                value=f"There is no category named `{archive_name}`, so I cannot move {ctx.channel.mention}.",
+                inline=False,
+            )
+            await send_message(ctx, embed)
+            return
+
+    if category_is_full(archive_category):
+        # Search for all categories that start with archive_category.name.
+        categories_starting_with_name = []
+        category_found = False
+
+        for category in ctx.guild.categories:
+            if category.name.startswith(archive_category.name):
+                categories_starting_with_name.append(category)
+
+        for category in categories_starting_with_name:
+            if not category_is_full(category):
+                archive_category = category
+                category_found = True
+                break
+
+        if not category_found:
+            # Check if we've hit the maximum category limit (50)
+            if len(ctx.guild.categories) >= 50:
+                embed.add_field(
+                    name="Failed",
+                    value=f"Cannot create new archive category. Server has reached the maximum limit of 50 categories. "
+                    f"Archive category `{archive_category.name}` is full.",
+                    inline=False,
+                )
+                await send_message(ctx, embed)
+                return
+
+            clonecat = ctx.bot.get_command("clonecat")
+            # Find the smallest numeric suffix >= 2 that's not already used
+            existing_names = {c.name for c in ctx.guild.categories}
+            suffix = 2
+            while f"{archive_category.name} {suffix}" in existing_names:
+                suffix += 1
+
+            category_to_make = f"{archive_category.name} {suffix}"
+
+            await ctx.invoke(
+                clonecat,
+                origCatName=archive_category.name,
+                targetCatName=category_to_make,
+            )
+            embed.add_field(
+                name="Created new archive category!",
+                value=f"Archive category `{archive_category.name}` is full, so created new category `{category_to_make}`!",
+                inline=False,
+            )
+            await send_message(ctx, embed)
+
+            embed = create_embed()  # Reset embed
+            archive_category = await find_category(
+                ctx, category_to_make
+            )  # Change it to the new one!
+
+    # Check if channel is already in the archive category
+    if (
+        archive_category
+        and ctx.channel.category
+        and archive_category == ctx.channel.category
+    ):
+        embed.add_field(
+            name="Failed",
+            value=f"Archive category `{archive_category.name}` is the same as current category `{ctx.channel.category.name}`. No need to move channel!",
+            inline=False,
+        )
+        await send_message(ctx, embed)
+        return
+
+    # Ensure we have a valid archive category
+    if archive_category is None:
+        embed.add_field(
+            name="Failed",
+            value="Could not find or create an archive category.",
+            inline=False,
+        )
+        await send_message(ctx, embed)
+        return
+
+    try:
+        # move channel - ctx.channel is guaranteed to be TextChannel here
+        if isinstance(ctx.channel, nextcord.TextChannel):
+            await ctx.channel.edit(category=archive_category)
+            await ctx.channel.edit(position=1)
+    except nextcord.Forbidden:
+        embed.add_field(
+            name="Failed",
+            value=f"Can you check my permissions? I can't seem to be able to move "
+            f"{ctx.channel.mention} to `{archive_category.name}`",
+            inline=False,
+        )
+        await send_message(ctx, embed)
+        return
+
+    embed.add_field(
+        name="Success",
+        value=f"Moved channel {ctx.channel.mention} to `{archive_category.name}`",
+        inline=False,
+    )
+    await send_message(ctx, embed)

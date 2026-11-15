@@ -1,12 +1,11 @@
 import re
+import gspread
 import nextcord
 from nextcord.ext import commands
 from sqlalchemy.orm import Session
 import database
-from utils import discord_utils, sheet_utils
+from utils import discord_utils, sheet_utils, sheets_constants
 from modules.hydra import constants as hydra_constants
-from modules.hydra.hydra_utils import hydra_helpers
-from modules.hydra.hydra_utils import sheet_utils as hydra_sheet_utils
 
 """Helper utilities for `~catsummaryhydra` and `~watchcategoryhydra`"""
 
@@ -26,7 +25,7 @@ async def get_matched_roles(ctx: commands.Context) -> list[nextcord.Role]:
     caller does not have the required perms."""
     allowed = get_allowed_roles(ctx.guild, ctx.channel.id)
     if not allowed:
-        embed = hydra_helpers.create_failure_embed(
+        embed = discord_utils.create_failure_embed(
             "Summaries aren't set up in this channel. "
             "Ask an admin to run `~summaryallowhydra @role #channel`."
         )
@@ -35,7 +34,7 @@ async def get_matched_roles(ctx: commands.Context) -> list[nextcord.Role]:
 
     matched = [role for role in allowed if role in ctx.author.roles]
     if not matched:
-        embed = hydra_helpers.create_failure_embed("You need a role allowed here.")
+        embed = discord_utils.create_failure_embed("You need a role allowed here.")
         await discord_utils.send_message(ctx, embed)
     return matched
 
@@ -50,15 +49,44 @@ def get_role_categories(guild, role) -> list[nextcord.CategoryChannel]:
     ]
 
 
+def _role_can_view(channel, role) -> bool:
+    """Threads don't have permissions, so it uses that of its parents."""
+    target = getattr(channel, "parent", None) or channel
+    return target.overwrites_for(role).view_channel is not False
+
+
+def _is_solved(overview_values, rownum: int) -> bool:
+    """Whether the puzzle on this Overview row has a solve status."""
+    try:
+        status_col = sheet_utils.get_cell_value(
+            overview_values, sheets_constants.STATUS_COLUMN_LOCATION
+        )
+        status = sheet_utils.get_cell_value(overview_values, f"{status_col}{rownum}")
+    except gspread.exceptions.IncorrectCellLabel:
+        return False
+    return sheet_utils.normalize_status(status) in sheets_constants.solve_statuses
+
+
 async def get_roles_channels(gspread_client, ctx: commands.Context, role, categories):
-    """Finds the puzzle channels in the tethered sheets. Returns found and failed list."""
-    channels = [
-        channel
-        for category in categories
-        for channel in category.text_channels
-        if channel.overwrites_for(role).view_channel is not False
-    ]
+    """Finds the puzzle channels, threads and forum posts in the tethered sheets. Returns found and failed list.
+
+    Automatically archived threads (inactivity) are kept, but archived threads of solved puzzles
+    (~mtahydra) aren't."""
+    channels = []
+    for category in categories:
+        for channel in await discord_utils.get_category_channels(
+            category, include_archived=True
+        ):
+            if _role_can_view(channel, role):
+                channels.append(channel)
     found, failed, _ = await find_channel_rows(gspread_client, ctx, channels)
+    found = [
+        (channel, rownum, overview_values)
+        for channel, rownum, overview_values in found
+        if not (
+            getattr(channel, "archived", False) and _is_solved(overview_values, rownum)
+        )
+    ]
     return found, failed
 
 
@@ -77,7 +105,7 @@ async def find_channel_rows(gspread_client, ctx: commands.Context, channels):
     found = []
     failed = []
     for sheet_link, sheet_channel in sheet_channels.items():
-        cells = await hydra_sheet_utils.findchanidcell(
+        cells = await sheet_utils.findchanidcell(
             gspread_client, ctx, sheet_link, [channel.id for channel in sheet_channel]
         )
         if cells is None:

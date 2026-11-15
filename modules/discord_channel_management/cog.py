@@ -3,7 +3,7 @@ import asyncio
 from typing import Union
 from utils import sheets_constants
 from nextcord.ext import commands
-from utils import discord_utils, command_predicates
+from utils import discord_utils, command_predicates, solved_utils
 
 """
 Discord Channel management module. Bundle of all discord functions and commands related to managing a specific discord channel and managing it.
@@ -390,6 +390,88 @@ class DiscordChannelManagementCog(commands.Cog, name="Discord Channel Management
                 name="Failed",
                 value="Forbidden! Have you checked if the bot has the required permissions?",
             )
+        await discord_utils.send_message(ctx, embed)
+
+    @command_predicates.is_bot_owner_or_admin()
+    @commands.command(
+        name="addroletochan",
+        aliases=["addroletochannel", "chanaddrole", "grantchanrole"],
+    )
+    async def addroletochan(
+        self,
+        ctx: commands.Context,
+        role: Union[nextcord.Role, str],
+        channel: Union[
+            nextcord.TextChannel, nextcord.VoiceChannel, nextcord.Thread, str, None
+        ] = None,
+    ):
+        """Grant a role view access to a channel (Discord permission overwrite).
+        Merges onto existing overwrites; only sets `view_channel`.
+        Does not assign the role to users — use `~assignrole` for that.
+        Defaults to the current channel if none is given.
+        Does not work on threads; use the parent text channel instead.
+
+        Permission Category : Admin and Bot Owner only.
+        Usage: `~addroletochan @Role`
+        Usage: `~addroletochan RoleName`
+        Usage: `~addroletochan @Role #channel`
+        Usage: `~addroletochan RoleName #channel-name`
+        Usage: `~addroletochan RoleName channel-name`
+        """
+        embed = discord_utils.create_embed()
+
+        role_to_add = await discord_utils.find_role(ctx, role)
+        if role_to_add is None:
+            embed.add_field(
+                name="Failed",
+                value=f"Role `{role}` was not found. Create it first with `~assignrole`, or check spelling.",
+                inline=False,
+            )
+            await discord_utils.send_message(ctx, embed)
+            return
+
+        if channel is None:
+            target_channel = ctx.channel
+        else:
+            target_channel = await discord_utils.find_chan_or_thread(ctx, channel)
+
+        if target_channel is None:
+            embed.add_field(
+                name="Failed",
+                value=f"Channel `{channel}` was not found.",
+                inline=False,
+            )
+            await discord_utils.send_message(ctx, embed)
+            return
+
+        if isinstance(target_channel, nextcord.Thread):
+            embed.add_field(
+                name="Failed",
+                value="Threads inherit permissions from their parent channel. "
+                f"Run this on {target_channel.parent.mention} instead.",
+                inline=False,
+            )
+            await discord_utils.send_message(ctx, embed)
+            return
+
+        try:
+            overwrite = target_channel.overwrites_for(role_to_add)
+            overwrite.update(view_channel=True)
+            await target_channel.set_permissions(role_to_add, overwrite=overwrite)
+        except nextcord.Forbidden:
+            embed.add_field(
+                name="Failed",
+                value="Forbidden! Do I have the `Manage Roles` permission?",
+                inline=False,
+            )
+            await discord_utils.send_message(ctx, embed)
+            return
+
+        embed.add_field(
+            name="Success",
+            value=f"Granted {role_to_add.mention} view access to {target_channel.mention}.",
+            inline=False,
+        )
         await discord_utils.send_message(ctx, embed)
 
     @command_predicates.is_verified()
@@ -1351,6 +1433,84 @@ class DiscordChannelManagementCog(commands.Cog, name="Discord Channel Management
             final_embed.add_field(name="Canceled", value="The operation was cancelled.")
         finally:
             await discord_utils.send_message(ctx, final_embed)
+
+    ################################
+    # SOLVED COMMANDS WITHOUT LION #
+    ################################
+
+    @command_predicates.is_solver()
+    @commands.command(name="solved", aliases=["solvedcrab"])
+    async def solved(self, ctx: commands.Context):
+        """Changes channel name to solved-<channel-name>
+
+        Permission Category : Solver Roles only.
+        Usage: `~solved`
+
+        Note that if you use more than 2 channel renaming commands quickly, Discord automatically stops any more channel-name changes for 10 more minutes. Those channels will have to be renamed manually, or wait for the full 10 mins.
+        """
+        status = "Solved"
+        status_prefix = sheets_constants.status_dict.get(status).get("prefix_name")
+        embed = await solved_utils.status_channel(ctx, status_prefix)
+        await discord_utils.send_message(ctx, embed)
+
+    @command_predicates.is_solver()
+    @commands.command(name="solvedish", aliases=["solvedishcrab"])
+    async def solvedish(self, ctx: commands.Context):
+        """Changes channel name to solvedish-<channel-name>
+
+        Permission Category : Solver Roles only.
+        Usage: `~solvedish`
+
+        Note that if you use more than 2 channel renaming commands quickly, Discord automatically stops any more channel-name changes for 10 more minutes. Those channels will have to be renamed manually, or wait for the full 10 mins.
+        """
+        status = "Solvedish"
+        status_prefix = sheets_constants.status_dict.get(status).get("prefix_name")
+        embed = await solved_utils.status_channel(ctx, status_prefix)
+        await discord_utils.send_message(ctx, embed)
+
+    @command_predicates.is_solver()
+    @commands.command(name="backsolved", aliases=["backsolvedcrab"])
+    async def backsolved(self, ctx: commands.Context):
+        """Changes channel name to backsolved-<channel-name>
+
+        Permission Category : Solver Roles only.
+        Usage: `~backsolved`
+
+        Note that if you use more than 2 channel renaming commands quickly, Discord automatically stops any more channel-name changes for 10 more minutes. Those channels will have to be renamed manually, or wait for the full 10 mins.
+        """
+        status = "Backsolved"
+        status_prefix = sheets_constants.status_dict.get(status).get("prefix_name")
+        embed = await solved_utils.status_channel(ctx, status_prefix)
+        await discord_utils.send_message(ctx, embed)
+
+    @command_predicates.is_solver()
+    @commands.command(name="unsolved", aliases=["unsolvedcrab"])
+    async def unsolved(self, ctx: commands.Context):
+        """removes one of the solved prefixes from channel name
+
+        Permission Category : Solver Roles only.
+        Usage: `~unsolved`
+
+        Note that if you use more than 2 channel renaming commands quickly, Discord automatically stops any more channel-name changes for 10 more minutes. Those channels will have to be renamed manually, or wait for the full 10 mins.
+        """
+        embed = await solved_utils.status_remove(ctx)
+        await discord_utils.send_message(ctx, embed)
+
+    @command_predicates.is_solver()
+    @commands.command(name="mta", aliases=["movetoarchive", "mtacrab"])
+    async def movetoarchive(self, ctx: commands.Context, archive_name: str = None):
+        """Finds a category with `<category_name> Archive`, and moves the channel to that category.
+        Fails if there is no such category, or is the category is full (i.e. 50 Channels).
+        If called from thread (instead of channel), closes the thread instead of moving channel.
+
+        Attempts to search smart, for example `~mta "MH21 Students"` will search for "MH21 Students Archive" and "MH21 Archive" categories.
+        Some other common variants for "Archive" will also be attempted.
+
+        Permission Category : Solver Roles only.
+        Usage: `~mta`
+        Usage: `~movetoarchive archive_category_name`
+        """
+        await discord_utils.movetoarchive_generic(ctx, archive_name)
 
 
 def setup(bot):
